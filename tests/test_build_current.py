@@ -38,6 +38,7 @@ class BuildTreeGuards(unittest.TestCase):
                 self.assertEqual(applied.count('capacity-plus.patch'), 1)
                 self.assertEqual(applied.count('air-grid-dtmf.patch'), 1)
                 self.assertEqual(applied.count('easy-controls.patch'), 1)
+                self.assertEqual(applied.count('compact-menus.patch'), 1)
                 self.assertEqual(applied.count('factory-centered-scroll-ci.patch'), 1)
                 tracking = 'p25-phase2-rx-tracking.patch'
                 self.assertEqual(applied.count(tracking), int(bool(options)))
