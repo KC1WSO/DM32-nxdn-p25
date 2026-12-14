@@ -80,7 +80,7 @@ diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
 --- a/core/ui/ui_screens.c
 +++ b/core/ui/ui_screens.c
 @@ -634,21 +634,20 @@
- {
+ 		return "AM";
 -	if (v->ch.kind != CODEPLUG_KIND_NONE) {
 -		return codeplug_kind_name(v->ch.kind);
 -	}
