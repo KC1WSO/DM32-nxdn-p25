@@ -624,6 +624,7 @@ def main():
 	run('git', 'apply', '--binary', PATCH_DIR / 'capacity-plus.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'air-grid-dtmf.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'easy-controls.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'digital-search.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'compact-menus.patch', cwd=tree)
 	# Keep all existing styles and use the supported size optimization on full images.
 	for patch in ('factory-centered-scroll.patch', 'factory-centered-scroll-tests.patch'):
