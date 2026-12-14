@@ -338,7 +338,27 @@ diff --git a/tests/host/uiSignalToolsTest.c b/tests/host/uiSignalToolsTest.c
  
  static void signal_tools_access_test(const sim_geom_t *screen)
  {
-@@ -340,3 +380,4 @@
+@@ -323,9 +363,15 @@
+ 	v->ch.mode = RADIO_MODE_FM;
+ 	const ui_scr_def_t *tools = ui_scr[SCR_TOOLS];
+-	ui_item_t item = {0};
+-	uint16_t row = tools->count() - 1u;
+-	tools->item(row, &item);
+-	CHECK(!strcmp(item.label, "DTMF"));
++	uint16_t row = 0;
++	for (; row < tools->count(); ++row) {
++		ui_item_t item = {0};
++		tools->item(row, &item);
++		if (!strcmp(item.label, "DTMF"))
++			break;
++	}
++	CHECK(row < tools->count());
++	if (row == tools->count())
++		return;
+ 	tools->select(row, false);
+ 	CHECK(run("wait:200 expect:screen=dtmf expect:shows=Access ok"));
+ 	CHECK(!selected_slot);
+@@ -340,3 +386,4 @@
  	signal_tools_access_test(screen);
  	frequency_copy_test(screen);
 +	digital_search_test(screen);
