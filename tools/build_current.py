@@ -647,6 +647,7 @@ def main():
 	run('git', 'apply', '--binary', PATCH_DIR / 'fast-keys-home.patch', cwd=tree)
 	# APRS: the beacon symbol and comment set on the radio
 	run('git', 'apply', '--binary', PATCH_DIR / 'aprs-symbol-comment.patch', cwd=tree)
+	# WIRES-X and Radio ID integration by mjwgeek (#449). Keep discovery after My Radio.
 	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-radio-id-voice.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-wiresx-reply-status.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-wiresx-open-dgid.patch', cwd=tree)
