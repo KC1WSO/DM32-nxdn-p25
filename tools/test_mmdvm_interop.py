@@ -14,6 +14,7 @@ REFERENCES = {
     "MMDVM-M17": ("https://github.com/M17-Project/MMDVM.git", "e7ea81f85bc90cba8734d5ffba8f795b83beb1f7"),
     "MMDVMHost": ("https://github.com/g4klx/MMDVMHost.git", "6ffa6d354a2c185316201c27c831c766a25a5653"),
 }
+YSFCLIENTS = ("https://github.com/g4klx/YSFClients.git", "b709e418f21000ebbad0b9599ff0158a7b216137")
 CAPTURE_TESTS = ("radioCoreTestAirInterop", "radioCoreTestM17", "radioCoreTestDstar")
 MODES = ("dmr", "p25", "nxdn48", "nxdn96", "vd1", "dn", "vw", "m17", "dstar")
 P25_SYNC = bytes.fromhex("5575f5ff77ff")
@@ -68,6 +69,127 @@ def build_receivers(directory, iq, m17, host):
         ROOT / "tests/nxdn/stubs/utils_count.cc", ROOT / "tests/nxdn/test_nxdn_current_mmdvm.cc",
         "-o", directory / "mmdvm-host-nxdn",
     ], check=True)
+    subprocess.run([
+        *cxx, "-I", host, HARNESS / "ysf_host.cc", *(host / f"{name}.cpp" for name in
+            ("YSFControl", "YSFNetwork", "YSFFICH", "YSFPayload", "YSFConvolution",
+             "CRC", "Golay24128", "Hamming", "AMBEFEC", "Utils", "Sync", "StopWatch",
+             "Timer", "UDPSocket", "RSSIInterpolator")),
+        "-o", directory / "mmdvm-host-ysf",
+    ], check=True)
+
+
+def check_wiresx(directory, tree, gateway, discovery_captures):
+    core = tree / "core"
+    objects = []
+    for name in ("ysf_frame", "ysf_wiresx"):
+        obj = directory / f"{name}.o"
+        subprocess.run(["cc", "-std=c11", "-O2", "-I", core, "-c", core / "ysf" / f"{name}.c",
+                        "-o", obj], check=True)
+        objects.append(obj)
+    binary = directory / "wiresx-loopback"
+    sources = ("WiresX", "YSFFICH", "YSFPayload", "YSFConvolution", "CRC", "Golay24128", "Utils",
+               "Sync", "YSFNetwork", "YSFReflectors", "StopWatch", "Timer", "UDPSocket")
+    subprocess.run([
+        "c++", "-std=c++17", "-O2", "-pthread", "-I", gateway, "-I", core,
+        HARNESS / "wiresx.cc", *objects, *(gateway / f"{name}.cpp" for name in sources),
+        "-o", binary,
+    ], check=True)
+    subprocess.run([binary, directory, *discovery_captures], check=True, timeout=30)
+
+
+def check_wiresx_downlink(directory, modem, deviation):
+    """Feed the gateway's replies through MMDVMHost and into the firmware RX modem."""
+    replay_dir = directory / deviation
+    replay_dir.mkdir()
+    host_mode = "downlink-narrow" if deviation == "narrow" else "downlink"
+    pcm_mode = "--ysf-frame-pcm-narrow" if deviation == "narrow" else "--ysf-frame-pcm"
+
+    def replay(frames, capture=None):
+        pcm = frames.with_suffix(".s16le")
+        subprocess.run([modem, pcm_mode, frames, pcm], check=True, timeout=30)
+        command = [modem, "--ysf-pcm", deviation, pcm]
+        if capture is not None:
+            command.append(capture)
+        return subprocess.check_output(command, text=True, timeout=30)
+
+    def expect_checked(output, expected_header, expected_length):
+        prefix = "WIRES-X checked: DG-ID 00 bytes="
+        lines = [line for line in output.splitlines() if line.startswith("WIRES-X checked:")]
+        if len(lines) != 1 or not lines[0].startswith(prefix):
+            raise SystemExit(f"WIRES-X: expected one checked DG-ID 00 message\n{output}")
+        payload = bytes.fromhex(lines[0][len(prefix):])
+        if (len(payload) != expected_length or payload[1:5] != bytes.fromhex(expected_header)
+                or payload[-2] != 3 or sum(payload[:-1]) % 256 != payload[-1]):
+            raise SystemExit(f"WIRES-X: checked message disagrees with the gateway fixture\n{output}")
+
+    control = replay_dir / "wiresx-short-control.ysf"
+    subprocess.run([directory / "mmdvm-host-ysf", host_mode, directory / "wiresx-short-control.ysfd",
+                    control], check=True, timeout=30)
+    control_log = replay(control)
+    expect_checked(control_log, "5d715f20", 17)
+    if "WIRES-X RX:" in control_log:
+        raise SystemExit(f"WIRES-X: short control was recognized as a reply\n{control_log}")
+
+    def expect_reply(frames, command, status, room):
+        output = replay(frames)
+        replies = [line for line in output.splitlines() if line.startswith("WIRES-X RX:")]
+        expected = f"WIRES-X RX: command {command} status {status} node 43683 room {room:05}"
+        if replies != [expected]:
+            raise SystemExit(f"{frames.name}: expected {expected}\n{output}")
+        expect_checked(output, "5d515f26" if command == 1 else "5d415f26", 129 if command == 1 else 91)
+
+    for request, command, status, room in ((1, 1, 2, 0), (2, 2, 3, 12345), (3, 2, 2, 0)):
+        packets = directory / f"wiresx-reply-{request}.ysfd"
+        frames = replay_dir / f"wiresx-reply-{request}.ysf"
+        subprocess.run([directory / "mmdvm-host-ysf", host_mode, packets, frames], check=True, timeout=30)
+        expect_reply(frames, command, status, room)
+
+    frame_size = PAYLOAD_SIZE["ysf"]
+    dx = replay_dir / "wiresx-reply-1.ysf"
+    reply = dx.read_bytes()
+    no_header = replay_dir / "wiresx-reply-no-header.ysf"
+    no_header.write_bytes(reply[frame_size:])
+    expect_reply(no_header, 1, 2, 0)
+
+    # The gateway emits a header, FN0 and then FN1. Leave the sync and FICH
+    # untouched and destroy only the five coded DCH2 segments at FN1.
+    bad_reply = bytearray(reply)
+    second_dch = 2 * frame_size + 5 + 25 + 9
+    for offset in range(second_dch, second_dch + 5 * 18, 18):
+        bad_reply[offset:offset + 9] = bytes(9)
+    damaged = replay_dir / "wiresx-reply-bad-dch2.ysf"
+    damaged.write_bytes(bad_reply)
+    capture = replay_dir / "wiresx-reply-observed.ysf"
+    output = replay(damaged, capture)
+    if ("WIRES-X RX:" in output or "WIRES-X checked:" in output
+            or not any(line.endswith("DCH rejects=1") for line in output.splitlines())):
+        raise SystemExit(f"WIRES-X: RX accepted a damaged DX payload or missed the DCH failure\n{output}")
+    observed = [line for line in output.splitlines() if line.startswith("Data FR:")]
+    if not any("FN/FT 1/4" in line and line.endswith("DCH2=invalid") for line in observed):
+        raise SystemExit(f"WIRES-X: observation missed the damaged payload frame\n{output}")
+    if capture.stat().st_size != len(observed) * frame_size:
+        raise SystemExit("WIRES-X: saved Data FR frames do not match the observation log")
+    print(f"WIRES-X {deviation} downlink: 8 kHz modem recovered DX, link, unlink and headerless DX through MMDVMHost, rejected bad DCH2")
+
+
+def receive_wiresx_discovery(directory):
+    """Replay the open-node Find node TX captured from the normal radio request."""
+    capture = (directory / "wiresx-dx.bin").read_bytes()
+    # Start within the repeated headers after missing the 200 ms preamble.
+    # A decoder with no missed symbols uses the same path for comparison.
+    packet_files = []
+    for name, start_ms in (("full", 0), ("late", 450)):
+        dibits_path = directory / f"wiresx-dx-{name}.dibits"
+        symbols = capture[4800 * start_ms // 1000:]
+        dibits_path.write_bytes(symbols)
+        output = subprocess.check_output([directory / "mmdvm-iq", "dn", dibits_path], text=True, timeout=30)
+        _, frames = check_frames("WIRES-X DX", symbols, output)
+        frames_file = directory / f"wiresx-dx-{name}.received"
+        frames_file.write_bytes(b"".join(data for _, data in frames))
+        packets = frames_file.with_suffix(".ysfd")
+        subprocess.run([directory / "mmdvm-host-ysf", "uplink", frames_file, packets], check=True, timeout=30)
+        packet_files.append(packets)
+    return packet_files
 
 
 def dibits(payload):
@@ -199,14 +321,20 @@ def main():
     parser.add_argument("--tree", type=Path, default=ROOT / "build/current")
     parser.add_argument("--references", type=Path, default=ROOT / "research/protocol")
     args = parser.parse_args()
-    sources = [reference(args.references.resolve() / name, *source) for name, source in REFERENCES.items()]
+    refs = args.references.resolve()
+    sources = [reference(refs / name, *source) for name, source in REFERENCES.items()]
+    gateway = reference(refs / "YSFClients", *YSFCLIENTS) / "YSFGateway"
     host = args.tree.resolve() / "tests/host"
-    subprocess.run(["make", "-C", host, *CAPTURE_TESTS, "nxdnEngineTest"], check=True)
+    subprocess.run(["make", "-C", host, *CAPTURE_TESTS, "nxdnEngineTest", "airSoftmodemTest"], check=True)
     with tempfile.TemporaryDirectory(prefix="dm32-mmdvm-") as output:
         directory = Path(output)
         build_receivers(directory, *sources)
         for test in CAPTURE_TESTS:
             subprocess.run([host / test, directory], cwd=host, check=True, timeout=90)
+        discovery_captures = receive_wiresx_discovery(directory)
+        check_wiresx(directory, args.tree.resolve(), gateway, discovery_captures)
+        for deviation in ("wide", "narrow"):
+            check_wiresx_downlink(directory, host / "airSoftmodemTest", deviation)
         for mode in MODES:
             validate(mode, directory)
         subprocess.run([host / "nxdnEngineTest", directory / "nxdn48-echo.bin"], cwd=host, check=True, timeout=30)

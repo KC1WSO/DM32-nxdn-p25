@@ -288,6 +288,116 @@ recover all AMBE bits while writing silent V/D-1 PCM with `-fy -o null -w`.
 For an off-air comparison, save a mono 48 kHz discriminator recording and run
 `dsd-fme -fy -i capture.wav -o null -w decoded.wav -Z`.
 
+### RF capture replay through the firmware receiver
+
+After preparing `build/current` with `tools/build_current.py`, run
+`python3 tools/replay_mmdvm_iq.py ysf capture.npz --dm32 narrow` with
+NumPy and SciPy installed. The NPZ holds a complex vector `iq`, sample
+rate `rate` in Hz, and signed channel offset `offset` from the recording
+center in Hz. Select `--dm32 wide` for wide deviation and add `--invert`
+if the recording has reversed discriminator polarity. The host replay
+feeds 8 kHz samples to the firmware soft modem with automatic input
+level estimation. It reports CRC-checked FICH and DCH results, shows the
+DG-ID and both DCH results for each Data FR frame with a valid FICH, and
+prints recognized WIRES-X replies. Add `--data-fr-output capture.ysf` to
+save the hard-decision 120-byte frames to a new file, including frames
+with a failed DCH CRC. The log marks frames received on a counted
+boundary without a fresh sync as `tracked`. A `WIRES-X checked:` line
+contains the FICH DG-ID and the complete checksum-valid, single-block
+message in hex, from the sequence byte through ETX and its checksum.
+This includes messages without a recognized reply type. A separate
+`WIRES-X RX:` line reports replies the firmware recognizes.
+
+An existing raw signed 16-bit little-endian 8 kHz discriminator recording
+can go directly to `build/current/tests/host/airSoftmodemTest
+--ysf-pcm narrow capture.s16le` after building that host target. Append a
+new output filename to collect the Data FR frames there as well.
+
+For a frame-level fixture, `airSoftmodemTest --ysf-frame-pcm frames.ysf
+modeled.s16le` accepts concatenated 120-byte YSF frames and synthesizes
+wide-deviation 8 kHz discriminator samples. The MMDVM interoperability
+suite feeds radio-generated discovery frames through MMDVM-IQ, MMDVMHost
+and YSFGateway. It also passes gateway replies through MMDVMHost's
+network-to-modem path in wide and narrow deviation before modeling the
+samples for the matching DM32 receiver. The narrow replay uses
+`--ysf-frame-pcm-narrow` for the 1350 Hz outer deviation.
+
+The public [System Fusion I/Q recordings](https://github.com/michael-roe/sdr-samples/tree/43e7ceb29be2ddf0dd76f7d07cbf3e656e97e708)
+can be replayed from the checkout root with the two WAV files in the
+current directory.
+
+```sh
+python3 - <<'PY'
+import numpy as np
+from scipy.io import wavfile
+
+for name, offset in (("c4fm-48k", 12500), ("c4fm-vw-48k", 11300)):
+    rate, pcm = wavfile.read(name + ".wav")
+    iq = (pcm[:, 0].astype(np.float32) + 1j * pcm[:, 1]) / 32768
+    np.savez(name + ".npz", iq=iq, rate=rate, offset=offset)
+PY
+python3 tools/replay_mmdvm_iq.py ysf c4fm-48k.npz --dm32 narrow --cutoff 7000
+python3 tools/replay_mmdvm_iq.py ysf c4fm-vw-48k.npz --dm32 narrow --cutoff 7000
+```
+
+Expected results are 86 DN and 87 VW frames with valid FICH, three FICH
+rejects per recording, and one header and terminator per recording. Both
+recordings are direct Radio ID voice at DG-ID 00 and contain zero Data FR
+frames. This exercise uses recorded RF and the host receiver. Native
+WIRES-X discovery and relay remain unverified.
+
+DSDcc's [F5ZOO repeater recording](https://github.com/f4exb/dsdcc/blob/f27b32d2df131ae3a376fe72d3fb880ae1f9ede1/samples/ysf_f5zoo.dis)
+is 48 kHz signed 16-bit little-endian discriminator PCM. Resample by six
+with SciPy's `resample_poly`, round and clip to signed 16-bit, then replay
+as wide deviation. The DM32 recovers 326 DN frames with valid FICH and
+zero Data FR frames. MMDVM also recovered 326 DN frames with valid FICH,
+all in Group/CQ mode with the busy repeater downlink flag (`MR=2`) and
+DG-ID 00.
+
+The public PY2DZA [DN](https://www.qsl.net/kb9mwr/projects/dv/yaesu/SystemFusion_DN_PY2DZA_DiscrOut.wav)
+and [VW](https://www.qsl.net/kb9mwr/projects/dv/yaesu/SystemFusion_VW_PY2DZA_DiscrOut.wav)
+discriminator WAVs are 44.1 kHz 24-bit mono. Read them with SciPy's
+`wavfile.read`, divide the left-aligned samples by 65536, resample with
+`resample_poly(samples, 80, 441)`, and round and clip to signed 16-bit
+little-endian PCM. Replay with `airSoftmodemTest --ysf-pcm wide`. The
+DM32 recovered 203 DN and 240 VW frames, with three FICH rejects and
+zero Data FR frames in each recording. MMDVMHost's FICH decoder identified
+all recovered frames as direct Group/CQ with DG-ID 00.
+
+[GC0EZQ's WIRES-X bench report](https://gc0ezq.com/blog/post-53-how-wiresx-works/)
+describes a Yaesu FT2D Connect command recorded off air and a separate
+successful SDR discovery exchange with a WPSD hotspot. The article reports
+the FT2D command layout and checksum. A native Yaesu discovery reply and
+its DG-ID subcode are still unverified.
+
+[Yaesu's Portable Digital Node manual](https://www.yaesu.com/Files/451D7430-C9DC-65ED-A634186CE87D2F4D/WIRES-X_PDN_Function_OM_ENG_2502-L%20%281%29.pdf)
+documents another reason why local reception and relay can differ. In
+Portable Digital Node Access Point mode, a node with RX DG-ID 00 can play
+all received C4FM traffic locally while relaying only traffic that matches
+its nonzero TX DG-ID. The open-node subcode is a Portable HRI setting.
+Yaesu documents that an AUTO-mode radio adopts the open node's nonzero
+subcode, and that Portable Digital Node mode does not use this setting.
+The manual does not identify the on-air field that carries the subcode.
+
+The receiver also recognizes the longer repeater replies documented in
+[RadioFoundry PR #999's YSF notes](https://github.com/lycanananas/RadioFoundry/blob/a451a2e63a98f8d0464f2b8d72627d78399fe300/docs/spec/ysf-app.md#52-status-connect-and-disconnect-replies).
+The reported status opcode is `5D 52 5F 26`; connect and disconnect share
+`5D 42 5F 26`. The node ID begins at byte 23, and the documented states
+`12` and `15` mean unlinked and linked. The DM32 regression uses the
+published, anonymized capture-derived layout. A live RF exchange with
+the DM32 and a Yaesu node remains unverified.
+
+For a radio capture, the debug link's `view ysf` includes the WIRES-X
+request state and any recorded frame progress. After a complete,
+checksum-valid single-block Data FR message with the `5D xx 5F` prefix, it
+reports the four bytes after the sequence byte as `ysf.wx_rx_command` and
+the message's FICH DG-ID as `ysf.wx_rx_dgid`. A new request clears the record.
+The fields also capture one-unit controls, such as `5d715f20` from the pinned
+YSFGateway. For short messages,
+the fourth byte can be a parameter, padding before the end marker, or
+the end marker itself. A short control does not confirm discovery or
+change the linked room.
+
 ## Port to the radio (M5b — ported 2026-11-19, not validated on air)
 
 The port went in through `integration/current/base.patch` as `core/ysf/`
